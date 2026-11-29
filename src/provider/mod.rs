@@ -12,6 +12,7 @@ use crate::model::{Delta, Request, Turn};
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn model(&self) -> &str;
+    fn set_model(&mut self, model: String);
 
     /// Stream one response, reporting live output through `on_delta`.
     async fn stream(

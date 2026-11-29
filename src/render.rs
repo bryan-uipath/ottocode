@@ -142,20 +142,49 @@ pub enum Approval {
 
 /// Ask before running a side-effecting tool. EOF or anything unrecognized means no.
 pub fn confirm() -> Approval {
-    print!(
+    let prompt = format!(
         "  {} [y]es / [a]lways for this tool / [N]o: ",
         style("Allow?", &[BOLD])
     );
-    let _ = stdout().flush();
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
-        return Approval::No;
-    }
-    match line.trim().to_lowercase().as_str() {
+    match ask(&prompt).to_lowercase().as_str() {
         "y" | "yes" => Approval::Yes,
         "a" | "always" => Approval::Always,
         _ => Approval::No,
     }
+}
+
+pub enum RefusalChoice {
+    Retry,
+    Switch(String),
+    Discard,
+}
+
+/// Report a refusal and ask what to do. EOF or anything unrecognized discards.
+pub fn refusal(detail: Option<&str>) -> RefusalChoice {
+    let detail = detail
+        .map(|d| format!(" ({})", sanitize(d)))
+        .unwrap_or_default();
+    println!("{}", style(&format!("Response refused{detail}."), &[RED]));
+    match ask("  [r]etry / [s]witch model / [D]iscard: ")
+        .to_lowercase()
+        .as_str()
+    {
+        "r" | "retry" => RefusalChoice::Retry,
+        "s" | "switch" => match ask("  model: ") {
+            m if m.is_empty() => RefusalChoice::Discard,
+            m => RefusalChoice::Switch(m),
+        },
+        _ => RefusalChoice::Discard,
+    }
+}
+
+/// Print `prompt` and read one trimmed line; empty on EOF or error.
+fn ask(prompt: &str) -> String {
+    print!("{prompt}");
+    let _ = stdout().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    line.trim().to_string()
 }
 
 /// Make control characters and bidi overrides visible (e.g. ESC → `\u{1b}`) so
