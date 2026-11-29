@@ -1,3 +1,67 @@
-fn main() {
-    println!("Hello, world!");
+mod agent;
+mod model;
+mod provider;
+mod render;
+mod sse;
+
+use anyhow::Result;
+use clap::Parser;
+use rustyline::error::ReadlineError;
+
+use agent::Agent;
+use provider::anthropic::{self, Anthropic};
+
+#[derive(Parser)]
+#[command(name = "otto", about = "A minimal coding agent")]
+struct Args {
+    /// Run a single prompt and exit.
+    prompt: Option<String>,
+    /// Model id (default: claude-opus-5-5).
+    #[arg(long)]
+    model: Option<String>,
+    /// Reasoning effort, passed through to the provider.
+    #[arg(long, default_value = "high")]
+    effort: String,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let cwd = std::env::current_dir()?.canonicalize()?;
+    let model = args
+        .model
+        .unwrap_or_else(|| anthropic::DEFAULT_MODEL.into());
+    let provider = Anthropic::from_env(model, args.effort)?;
+    let system = format!(
+        "You are otto, a coding agent running in the user's terminal.\n\
+         Working directory: {}\nPlatform: {}\nBe concise.",
+        cwd.display(),
+        std::env::consts::OS,
+    );
+    let mut agent = Agent::new(Box::new(provider), system);
+
+    if let Some(prompt) = args.prompt {
+        return agent.turn(prompt).await;
+    }
+    let mut editor = rustyline::DefaultEditor::new()?;
+    loop {
+        match editor.readline("> ") {
+            Ok(line) => {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if line == "/exit" || line == "/quit" {
+                    break;
+                }
+                let _ = editor.add_history_entry(line);
+                if let Err(e) = agent.turn(line.to_string()).await {
+                    render::error(&e);
+                }
+            }
+            Err(ReadlineError::Interrupted | ReadlineError::Eof) => break,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
