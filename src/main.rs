@@ -3,6 +3,7 @@ mod model;
 mod provider;
 mod render;
 mod sse;
+mod tools;
 
 use anyhow::Result;
 use clap::Parser;
@@ -22,6 +23,9 @@ struct Args {
     /// Reasoning effort, passed through to the provider.
     #[arg(long, default_value = "high")]
     effort: String,
+    /// Run tools without asking for permission.
+    #[arg(long)]
+    yolo: bool,
 }
 
 #[tokio::main]
@@ -34,11 +38,12 @@ async fn main() -> Result<()> {
     let provider = Anthropic::from_env(model, args.effort)?;
     let system = format!(
         "You are otto, a coding agent running in the user's terminal.\n\
-         Working directory: {}\nPlatform: {}\nBe concise.",
+         Working directory: {}\nPlatform: {}\n\
+         Use the tools to inspect and change code; prefer `edit` over rewriting files. Be concise.",
         cwd.display(),
         std::env::consts::OS,
     );
-    let mut agent = Agent::new(Box::new(provider), system);
+    let mut agent = Agent::new(Box::new(provider), tools::all(&cwd), system, args.yolo);
 
     if let Some(prompt) = args.prompt {
         return agent.turn(prompt).await;
