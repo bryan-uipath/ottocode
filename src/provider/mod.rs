@@ -10,6 +10,8 @@ use crate::model::{Delta, Request, Turn};
 /// A model API. Implementations own all wire-format knowledge.
 #[async_trait]
 pub trait Provider: Send + Sync {
+    fn model(&self) -> &str;
+
     /// Stream one response, reporting live output through `on_delta`.
     async fn stream(
         &self,

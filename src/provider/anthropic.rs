@@ -73,6 +73,10 @@ impl Anthropic {
 
 #[async_trait]
 impl Provider for Anthropic {
+    fn model(&self) -> &str {
+        &self.model
+    }
+
     async fn stream(
         &self,
         req: &Request<'_>,

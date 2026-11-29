@@ -1,5 +1,6 @@
 mod agent;
 mod model;
+mod pricing;
 mod provider;
 mod render;
 mod session;
