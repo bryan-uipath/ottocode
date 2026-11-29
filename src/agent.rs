@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::model::{Block, Message, Request, Role, StopReason, ToolSpec};
 use crate::provider::Provider;
 use crate::render::{self, Approval, StreamRenderer};
+use crate::session::Session;
 use crate::tools::Tool;
 
 pub struct Agent {
@@ -16,6 +17,8 @@ pub struct Agent {
     specs: Vec<ToolSpec>,
     system: String,
     messages: Vec<Message>,
+    /// Where messages are persisted; `None` keeps them in memory only.
+    session: Option<Session>,
     /// Skip permission prompts entirely.
     yolo: bool,
     /// Tools the user approved for the rest of the session.
@@ -36,18 +39,30 @@ impl Agent {
             specs,
             system,
             messages: Vec::new(),
+            session: None,
             yolo,
             always_allow: HashSet::new(),
         }
     }
 
-    fn push(&mut self, message: Message) {
+    /// Persist to `session`, continuing from `history` (empty for a new session).
+    pub fn with_session(mut self, session: Session, history: Vec<Message>) -> Self {
+        self.session = Some(session);
+        self.messages = history;
+        self
+    }
+
+    fn push(&mut self, message: Message) -> Result<()> {
+        if let Some(session) = &mut self.session {
+            session.append(&message)?;
+        }
         self.messages.push(message);
+        Ok(())
     }
 
     /// Run one user prompt until the model stops calling tools.
     pub async fn turn(&mut self, prompt: String) -> Result<()> {
-        self.push(Message::user_text(prompt));
+        self.push(Message::user_text(prompt))?;
         loop {
             let req = Request {
                 system: &self.system,
@@ -73,7 +88,7 @@ impl Agent {
                         .content
                         .retain(|b| !matches!(b, Block::ToolUse { .. }));
                     if !turn.message.content.is_empty() {
-                        self.push(turn.message);
+                        self.push(turn.message)?;
                     }
                     render::notice("[stopped: max tokens]");
                     return Ok(());
@@ -91,7 +106,7 @@ impl Agent {
                     _ => None,
                 })
                 .collect();
-            self.push(turn.message);
+            self.push(turn.message)?;
             if calls.is_empty() {
                 return Ok(());
             }
@@ -99,7 +114,7 @@ impl Agent {
             self.push(Message {
                 role: Role::User,
                 content: results,
-            });
+            })?;
             // Hand control back so the user can redirect.
             if denied {
                 return Ok(());

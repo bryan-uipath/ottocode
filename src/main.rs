@@ -2,6 +2,7 @@ mod agent;
 mod model;
 mod provider;
 mod render;
+mod session;
 mod sse;
 mod tools;
 
@@ -11,6 +12,7 @@ use rustyline::error::ReadlineError;
 
 use agent::Agent;
 use provider::anthropic::{self, Anthropic};
+use session::Session;
 
 #[derive(Parser)]
 #[command(name = "otto", about = "A minimal coding agent")]
@@ -26,6 +28,9 @@ struct Args {
     /// Run tools without asking for permission.
     #[arg(long)]
     yolo: bool,
+    /// Resume a session by id (or part of it); with no value, the most recent.
+    #[arg(long, value_name = "ID", num_args = 0..=1, default_missing_value = "")]
+    resume: Option<String>,
 }
 
 #[tokio::main]
@@ -35,7 +40,7 @@ async fn main() -> Result<()> {
     let model = args
         .model
         .unwrap_or_else(|| anthropic::DEFAULT_MODEL.into());
-    let provider = Anthropic::from_env(model, args.effort)?;
+    let provider = Anthropic::from_env(model.clone(), args.effort)?;
     let system = format!(
         "You are otto, a coding agent running in the user's terminal.\n\
          Working directory: {}\nPlatform: {}\n\
@@ -43,7 +48,24 @@ async fn main() -> Result<()> {
         cwd.display(),
         std::env::consts::OS,
     );
-    let mut agent = Agent::new(Box::new(provider), tools::all(&cwd), system, args.yolo);
+    let sessions = session::default_dir()?;
+    let (session, history) = match &args.resume {
+        Some(query) => Session::resume(&sessions, query)?,
+        None => (
+            Session::create(&sessions, &cwd, "anthropic", &model)?,
+            Vec::new(),
+        ),
+    };
+    if args.resume.is_some() {
+        render::notice(&format!(
+            "resumed {} ({} messages, {})",
+            session.id,
+            history.len(),
+            session.path.display()
+        ));
+    }
+    let mut agent = Agent::new(Box::new(provider), tools::all(&cwd), system, args.yolo)
+        .with_session(session, history);
 
     if let Some(prompt) = args.prompt {
         return agent.turn(prompt).await;
