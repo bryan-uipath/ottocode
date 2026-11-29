@@ -31,7 +31,7 @@ pub enum Block {
         raw: Value,
     },
     /// Provider-specific block round-tripped but not interpreted
-    /// (e.g. Anthropic `fallback`, `redacted_thinking`).
+    /// (e.g. Anthropic `redacted_thinking`).
     Opaque {
         provider: String,
         raw: Value,
@@ -76,7 +76,8 @@ pub enum StopReason {
     EndTurn,
     ToolUse,
     MaxTokens,
-    Refusal,
+    /// Declined by the model or a safety classifier; detail when the API gives one.
+    Refusal(Option<String>),
     Other(String),
 }
 

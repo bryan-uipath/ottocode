@@ -13,15 +13,6 @@ const API_VERSION: &str = "2026-10-21";
 const PROVIDER: &str = "anthropic";
 const MAX_TOKENS: u32 = 64_000;
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
-/// Server-side refusal fallback (`fallbacks: "default"`); only these models accept it.
-const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
-const FALLBACK_MODELS: &[&str] = &[
-    "claude-fable-5-2",
-    "claude-fable-5-1",
-    "claude-opus-5-5",
-    "claude-opus-5",
-    "claude-sonnet-5-5",
-];
 
 pub struct Anthropic {
     http: reqwest::Client,
@@ -39,10 +30,6 @@ impl Anthropic {
             model,
             effort,
         })
-    }
-
-    fn uses_fallback(&self) -> bool {
-        FALLBACK_MODELS.contains(&self.model.as_str())
     }
 
     fn body(&self, req: &Request) -> Value {
@@ -64,9 +51,6 @@ impl Anthropic {
                 .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.schema}))
                 .collect();
         }
-        if self.uses_fallback() {
-            body["fallbacks"] = json!("default");
-        }
         body
     }
 }
@@ -77,20 +61,21 @@ impl Provider for Anthropic {
         &self.model
     }
 
+    fn set_model(&mut self, model: String) {
+        self.model = model;
+    }
+
     async fn stream(
         &self,
         req: &Request<'_>,
         on_delta: &mut (dyn FnMut(Delta) + Send),
     ) -> Result<Turn> {
-        let mut builder = self
+        let builder = self
             .http
             .post(API_URL)
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", API_VERSION)
             .json(&self.body(req));
-        if self.uses_fallback() {
-            builder = builder.header("anthropic-beta", FALLBACK_BETA);
-        }
         let resp = send(builder).await?;
         let mut asm = Assembler::default();
         sse::for_each_event(resp, |ev| asm.on_event(&ev, on_delta)).await?;
@@ -152,6 +137,8 @@ struct Assembler {
     /// Raw content blocks plus accumulated tool-input JSON per block.
     blocks: Vec<(Value, String)>,
     stop: Option<String>,
+    /// Refusal category/explanation from `stop_details`.
+    refusal: Option<String>,
     usage: Usage,
 }
 
@@ -186,6 +173,14 @@ impl Assembler {
                 if let Some(s) = ev["delta"]["stop_reason"].as_str() {
                     self.stop = Some(s.to_string());
                 }
+                let details = &ev["delta"]["stop_details"];
+                let parts: Vec<&str> = [&details["category"], &details["explanation"]]
+                    .into_iter()
+                    .filter_map(|v| v.as_str())
+                    .collect();
+                if !parts.is_empty() {
+                    self.refusal = Some(parts.join(": "));
+                }
                 self.update_usage(&ev["usage"]);
             }
             "error" => bail!("stream error: {}", ev["error"]),
@@ -215,28 +210,20 @@ impl Assembler {
             Some("end_turn" | "stop_sequence") => StopReason::EndTurn,
             Some("tool_use") => StopReason::ToolUse,
             Some("max_tokens") => StopReason::MaxTokens,
-            Some("refusal") => StopReason::Refusal,
+            Some("refusal") => StopReason::Refusal(self.refusal),
             Some(other) => StopReason::Other(other.to_string()),
             None => bail!("stream ended without a stop_reason"),
         };
-        // After a mid-output fallback, only text may be echoed from before the last
-        // `fallback` block; the block itself must stay in place.
-        let boundary = self
-            .blocks
-            .iter()
-            .rposition(|(b, _)| b["type"] == "fallback");
         let content = self
             .blocks
             .into_iter()
-            .enumerate()
-            .filter_map(|(i, (raw, input_json))| {
+            .map(|(raw, input_json)| {
                 let str_of = |k: &str| raw[k].as_str().unwrap_or_default().to_string();
                 match raw["type"].as_str() {
-                    Some("text") => Some(Block::Text {
+                    Some("text") => Block::Text {
                         text: str_of("text"),
-                    }),
-                    _ if boundary.is_some_and(|b| i < b) => None,
-                    Some("tool_use") => Some(Block::ToolUse {
+                    },
+                    Some("tool_use") => Block::ToolUse {
                         id: str_of("id"),
                         name: str_of("name"),
                         // Null marks truncated input (max_tokens); the agent won't run it.
@@ -245,16 +232,16 @@ impl Assembler {
                         } else {
                             serde_json::from_str(&input_json).unwrap_or(Value::Null)
                         },
-                    }),
-                    Some("thinking") => Some(Block::Thinking {
+                    },
+                    Some("thinking") => Block::Thinking {
                         provider: PROVIDER.into(),
                         text: str_of("thinking"),
                         raw,
-                    }),
-                    _ => Some(Block::Opaque {
+                    },
+                    _ => Block::Opaque {
                         provider: PROVIDER.into(),
                         raw,
-                    }),
+                    },
                 }
             })
             .collect();
@@ -337,25 +324,11 @@ mod tests {
     }
 
     #[test]
-    fn drops_non_text_before_fallback_boundary() {
-        let (turn, _) = run(&[
-            json!({"type": "content_block_start", "content_block": {"type": "thinking", "thinking": "x", "signature": "s"}}),
-            json!({"type": "content_block_start", "content_block": {"type": "text", "text": "partial"}}),
-            json!({"type": "content_block_start", "content_block": {"type": "fallback", "from": {"model": "a"}, "to": {"model": "b"}}}),
-            json!({"type": "content_block_start", "content_block": {"type": "text", "text": "done"}}),
-            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
-        ]);
-        let types: Vec<_> = turn
-            .message
-            .content
-            .iter()
-            .map(|b| match b {
-                Block::Text { text } => text.clone(),
-                Block::Opaque { raw, .. } => raw["type"].as_str().unwrap().to_string(),
-                other => panic!("unexpected {other:?}"),
-            })
-            .collect();
-        assert_eq!(types, ["partial", "fallback", "done"]);
+    fn refusal_carries_stop_details() {
+        let (turn, _) = run(&[json!({"type": "message_delta", "delta": {
+            "stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber", "explanation": null},
+        }})]);
+        assert_eq!(turn.stop, StopReason::Refusal(Some("cyber".into())));
     }
 
     #[test]

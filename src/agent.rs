@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::model::{Block, Message, Request, Role, StopReason, ToolSpec};
 use crate::pricing;
 use crate::provider::Provider;
-use crate::render::{self, Approval, StreamRenderer};
+use crate::render::{self, Approval, RefusalChoice, StreamRenderer};
 use crate::session::Session;
 use crate::tools::Tool;
 
@@ -83,11 +83,15 @@ impl Agent {
             self.session_cost += cost.unwrap_or_default();
             render::usage(&turn.usage, cost, self.session_cost);
             match turn.stop {
-                // A refused response's partial output is discarded, not kept as history.
-                StopReason::Refusal => {
-                    render::notice("[response refused]");
-                    return Ok(());
-                }
+                // Refused output is never kept as history; the user decides what's next.
+                StopReason::Refusal(detail) => match render::refusal(detail.as_deref()) {
+                    RefusalChoice::Retry => continue,
+                    RefusalChoice::Switch(model) => {
+                        self.provider.set_model(model);
+                        continue;
+                    }
+                    RefusalChoice::Discard => return Ok(()),
+                },
                 // Tool calls cut off by max_tokens are incomplete; keep the rest.
                 StopReason::MaxTokens => {
                     turn.message
@@ -197,6 +201,8 @@ mod tests {
         fn model(&self) -> &str {
             "scripted"
         }
+
+        fn set_model(&mut self, _model: String) {}
 
         async fn stream(
             &self,

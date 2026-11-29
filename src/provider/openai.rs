@@ -55,6 +55,10 @@ impl Provider for OpenAi {
         &self.model
     }
 
+    fn set_model(&mut self, model: String) {
+        self.model = model;
+    }
+
     async fn stream(
         &self,
         req: &Request<'_>,
@@ -206,11 +210,13 @@ impl Assembler {
             response["incomplete_details"]["reason"].as_str(),
         ) {
             (Some("incomplete"), Some("max_output_tokens")) => StopReason::MaxTokens,
-            (Some("incomplete"), Some("content_filter")) => StopReason::Refusal,
+            (Some("incomplete"), Some("content_filter")) => {
+                StopReason::Refusal(Some("content_filter".into()))
+            }
             (Some("incomplete"), reason) => {
                 StopReason::Other(reason.unwrap_or("incomplete").into())
             }
-            _ if refused => StopReason::Refusal,
+            _ if refused => StopReason::Refusal(None),
             _ if has_calls => StopReason::ToolUse,
             _ => StopReason::EndTurn,
         };
