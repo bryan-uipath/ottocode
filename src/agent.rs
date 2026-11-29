@@ -6,6 +6,7 @@ use anyhow::Result;
 use serde_json::Value;
 
 use crate::model::{Block, Message, Request, Role, StopReason, ToolSpec};
+use crate::pricing;
 use crate::provider::Provider;
 use crate::render::{self, Approval, StreamRenderer};
 use crate::session::Session;
@@ -23,6 +24,8 @@ pub struct Agent {
     yolo: bool,
     /// Tools the user approved for the rest of the session.
     always_allow: HashSet<String>,
+    /// Estimated spend this process, in USD.
+    session_cost: f64,
 }
 
 impl Agent {
@@ -42,6 +45,7 @@ impl Agent {
             session: None,
             yolo,
             always_allow: HashSet::new(),
+            session_cost: 0.0,
         }
     }
 
@@ -75,7 +79,9 @@ impl Agent {
                 .stream(&req, &mut |d| renderer.delta(d))
                 .await?;
             renderer.finish();
-            render::usage(&turn.usage);
+            let cost = pricing::cost(self.provider.model(), &turn.usage);
+            self.session_cost += cost.unwrap_or_default();
+            render::usage(&turn.usage, cost, self.session_cost);
             match turn.stop {
                 // A refused response's partial output is discarded, not kept as history.
                 StopReason::Refusal => {
@@ -188,6 +194,10 @@ mod tests {
 
     #[async_trait]
     impl Provider for Scripted {
+        fn model(&self) -> &str {
+            "scripted"
+        }
+
         async fn stream(
             &self,
             _req: &Request<'_>,
